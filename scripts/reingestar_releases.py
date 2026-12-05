@@ -5,8 +5,8 @@ la clave del release final): `upsert_releases` hace DO NOTHING, así que una
 corrida normal nunca las reescribe. Todo va en una transacción. Sin --aplicar
 hace rollback y solo muestra los conteos.
 
-    GH_API_TOKEN=$(gh auth token) uv run python scripts/reingestar_releases.py dbt-core dagster
-    GH_API_TOKEN=$(gh auth token) uv run python scripts/reingestar_releases.py dbt-core dagster --aplicar
+    GH_API_TOKEN=$(gh auth token) uv run --no-sync python -m scripts.reingestar_releases dbt-core dagster
+    GH_API_TOKEN=$(gh auth token) uv run --no-sync python -m scripts.reingestar_releases dbt-core dagster --aplicar
 
 Después correr dbt y revalidar el sitio (o esperar al cron).
 """
