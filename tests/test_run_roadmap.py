@@ -34,6 +34,9 @@ class _ConnQueRevientaEnBlurbs:
         self._real = real
         self.cursores = 0
 
+    def transaction(self):
+        return self._real.transaction()
+
     def cursor(self):
         self.cursores += 1
         if self.cursores > 2:  # el primero es sync_roadmap, el segundo es sync_glosario
@@ -76,3 +79,21 @@ def test_run_sincroniza_el_glosario(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT slug FROM glossary_term")
         assert cur.fetchall() == [("xcom",)]
+
+
+def test_si_el_glosario_falla_la_ruta_no_queda_a_medias(db_conn, monkeypatch):
+    import pipeline.run_roadmap as mod
+
+    run(db_conn, Roadmap(nodes=[_nodo("a")]), Glosario(terminos=[]))
+
+    def _revienta(conn, glosario):
+        raise RuntimeError("corte de conexión")
+
+    monkeypatch.setattr(mod, "sync_glosario", _revienta)
+    try:
+        run(db_conn, Roadmap(nodes=[_nodo("b")]), Glosario(terminos=[]))
+    except RuntimeError:
+        pass
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT slug FROM roadmap_node")
+        assert cur.fetchall() == [("a",)]

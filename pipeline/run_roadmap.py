@@ -2,7 +2,9 @@
 párrafos de cada ruta.
 
 Lee dos archivos del repo (roadmap.yaml, glosario.yaml) y escribe a la base.
-Si cualquiera de los dos no valida, la corrida falla sin escribir nada. Los
+Si cualquiera de los dos no valida, la corrida falla sin escribir nada; si la
+escritura falla a mitad, la transacción deja la ruta y el glosario como
+estaban. Los
 párrafos (Fase 4 de Rumbo) son lo único que toca la red: su fallo se loguea
 y la corrida sigue en verde — la ruta y el glosario quedan sincronizados
 igual, y mañana se reintenta.
@@ -30,8 +32,11 @@ def run(conn: psycopg.Connection, roadmap: Roadmap, glosario: Glosario, llm=None
     """Sincroniza el grafo y el glosario, y devuelve cuántos nodos quedaron.
     Con `llm`, además genera los párrafos; sin él, los omite (corrida local
     sin GEMINI_API_KEY)."""
-    sync_roadmap(conn, roadmap)
-    sync_glosario(conn, glosario)
+    # Todo o nada: la web y dbt leen estas tablas, y un corte a mitad dejaría
+    # nodos sin aristas o términos sin fuentes. Los párrafos (LLM) van fuera.
+    with conn.transaction():
+        sync_roadmap(conn, roadmap)
+        sync_glosario(conn, glosario)
     if llm is None:
         logger.info("parrafos | omitidos: sin GEMINI_API_KEY")
         return len(roadmap.nodes)

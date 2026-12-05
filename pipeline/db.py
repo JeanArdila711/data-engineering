@@ -645,8 +645,10 @@ def sync_glosario(conn: psycopg.Connection, glosario: Glosario) -> None:
             )
 
             cur.execute("DELETE FROM glossary_source WHERE term_slug = %s", (term.slug,))
+            # Una URL repetida en el YAML conserva la primera: UNIQUE (term_slug, url).
             for fuente in term.fuentes:
                 cur.execute(
-                    "INSERT INTO glossary_source (term_slug, url, por_que) VALUES (%s, %s, %s)",
+                    "INSERT INTO glossary_source (term_slug, url, por_que) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (term_slug, url) DO NOTHING",
                     (term.slug, fuente.url, fuente.por_que),
                 )
