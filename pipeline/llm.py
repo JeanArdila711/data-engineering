@@ -91,7 +91,8 @@ _RETRY = types.HttpRetryOptions(attempts=6, initial_delay=5, max_delay=60, exp_b
 # Sin timeout, un request colgado tras el último 503 esperó hasta que el job
 # murió por timeout-minutes (run 44116368498). Verificado en google-genai 2.19.0:
 # HttpOptions.timeout va en milisegundos (_api_client.get_timeout_in_seconds lo
-# divide por 1000) y es por intento: viaja en cada request que _request_once
+# divide por 1000) y es por fase de httpx (connect/read/write; sin streaming,
+# en la práctica el tiempo hasta la respuesta) y por intento: viaja en cada request que _request_once
 # manda y tenacity reintenta; httpx.TimeoutException cuenta como transitorio.
 # 60 s cubre de sobra un resumen JSON de 2-3 líneas; el httpx.TimeoutException
 # final cae en el try/except por ítem del caller (cuarentena).

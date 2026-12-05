@@ -50,8 +50,10 @@ def test_parse_articles_logs_discarded_entries(caplog):
     </channel></rss>"""
     with caplog.at_level("WARNING", logger="de_radar.rss"):
         assert parse_articles(payload) == []
-    assert "falta de fecha" in caplog.text and "Sin fecha" in caplog.text
-    assert "falta de link" in caplog.text and "Sin link" in caplog.text
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1  # uno por feed, no uno por entrada
+    assert "2 de 2 entradas descartadas" in caplog.text
+    assert "falta fecha" in caplog.text and "https://x.com/a" in caplog.text
 
 
 @pytest.mark.parametrize(

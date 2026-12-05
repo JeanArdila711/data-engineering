@@ -44,17 +44,13 @@ def parse_articles(payload: str) -> list[ArticleRecord]:
     if feed.bozo:
         logger.warning("feed mal formado, se usan las entradas legibles | error=%r", feed.bozo_exception)
     records: list[ArticleRecord] = []
+    discarded: list[tuple[str, str | None]] = []
 
     for entry in feed.entries:
         published_at = _to_utc(entry.get("published_parsed") or entry.get("updated_parsed"))
         link = entry.get("link")
         if not link or published_at is None:
-            # Mismo criterio que sources/github.py: un formato de fecha nuevo
-            # vaciaría el feed sin que nada lo diga.
-            logger.warning(
-                "entrada descartada por falta de %s | title=%r link=%r",
-                "link" if not link else "fecha", entry.get("title"), link,
-            )
+            discarded.append(("link" if not link else "fecha", link or entry.get("title")))
             continue
 
         summary_text = entry.get("content", [{}])[0].get("value") if entry.get("content") else None
@@ -70,6 +66,14 @@ def parse_articles(payload: str) -> list[ArticleRecord]:
             )
         )
 
+    if discarded:
+        # Un formato de fecha nuevo vaciaría el feed sin que nada lo diga; un
+        # warning por feed con el conteo y el primer caso, no uno por entrada.
+        motivo, ejemplo = discarded[0]
+        logger.warning(
+            "%d de %d entradas descartadas | primera: falta %s, %r",
+            len(discarded), len(feed.entries), motivo, ejemplo,
+        )
     return records
 
 
