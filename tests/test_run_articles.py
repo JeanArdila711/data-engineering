@@ -210,6 +210,27 @@ def test_run_saves_raw_payload_of_unreadable_feed(db_conn, monkeypatch):
         assert cur.fetchall() == [(html,)]
 
 
+def test_run_continues_if_raw_of_unreadable_feed_cannot_be_saved(db_conn, monkeypatch):
+    # Un body con NUL no entra en text: no debe tumbar la corrida.
+    from pipeline.fetch import FetchResult
+    from pipeline.run_articles import run
+    from pipeline.sources import rss
+
+    monkeypatch.setattr(rss, "fetch", lambda url, **kw: FetchResult(body="<html>\x00</html>", status=200, url=url))
+    catalog = Catalog(tools=[Tool(
+        slug="duckdb", name="DuckDB", category="test",
+        feeds=[{"kind": "rss", "url": "https://x"}],
+    )])
+
+    summary = run(db_conn, catalog, ROADMAP_VACIO, GLOSARIO_VACIO, llm_client=None, ds=DS, now=NOW,
+                  fetcher=rss.fetch_articles)
+
+    assert summary.failures == 1
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT consecutive_failures FROM sources WHERE tool_slug = 'duckdb' AND kind = 'rss'")
+        assert cur.fetchone()[0] == 1
+
+
 def test_run_mines_candidates_from_unmatched_articles(db_conn):
     from pipeline.run_articles import run
 

@@ -85,6 +85,7 @@ jobs:
 
       # Solo con marts que pasaron sus tests; si no, el sitio queda con el caché anterior.
       - name: Revalidar el sitio
+        id: revalidate
         if: ${{ !cancelled() && steps.dbt.outcome == 'success' }}
         timeout-minutes: 2
         env:
@@ -95,6 +96,7 @@ jobs:
             -H "x-revalidate-secret: $REVALIDATE_SECRET"
 
       - name: Enviar alertas
+        id: alerts
         if: always()
         timeout-minutes: 3
         env:
@@ -115,7 +117,7 @@ jobs:
             const steps = ${{ toJSON(steps) }};
             const failed = Object.entries(steps)
               .filter(([, s]) => s.outcome === 'failure' || s.outcome === 'cancelled')
-              .map(([id]) => id).join(', ') || 'job cancelado';
+              .map(([id]) => id).join(', ') || 'job cancelado o paso sin id';
             const line = `${day}: falló \`${failed}\`. Run: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
             const { data: open } = await github.rest.issues.listForRepo({
               owner, repo, labels: 'pipeline-failure', state: 'open', per_page: 1,

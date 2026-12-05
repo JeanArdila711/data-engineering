@@ -211,7 +211,10 @@ def run(
             quarantine(conn, f"{tool_slug}:rss", "fetch", f"{type(error).__name__}: {error}\n{traceback.format_exc()}")
             # Un feed ilegible sí trajo respuesta: se guarda para ver qué devolvió.
             if (raw := getattr(error, "payload", None)) is not None:
-                save_raw_fetch(conn, source_id, ds, raw)
+                try:
+                    save_raw_fetch(conn, source_id, ds, raw)
+                except Exception:
+                    logger.error("no se pudo guardar el raw del feed | fuente=%s", tool_slug, exc_info=True)
             record_source_failure(conn, source_id)
             summary.failures += 1
             continue
