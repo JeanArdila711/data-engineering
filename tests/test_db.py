@@ -1,9 +1,18 @@
+import psycopg
 from datetime import date, datetime, timezone
 from pathlib import Path
 
 from pipeline.changes import ExtractedChange
 from pipeline.config import Catalog, Tool
-from pipeline.db import apply_migrations, quarantine, save_raw_fetch, sync_catalog, sync_sources, upsert_releases
+from pipeline.db import (
+    apply_migrations,
+    quarantine,
+    replace_releases,
+    save_raw_fetch,
+    sync_catalog,
+    sync_sources,
+    upsert_releases,
+)
 from pipeline.dedup import content_fingerprint, normalize_url
 from pipeline.db import (
     find_duplicate_article,
@@ -647,3 +656,40 @@ def test_mark_glossary_candidate_proposed_stops_it_from_reappearing(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM glossary_candidate_mentions WHERE candidate_id = %s", (candidate_id,))
         assert cur.fetchone()[0] == 2  # la tercera mención no se insertó, status ya no es 'pending'
+
+
+def test_replace_releases_fixes_rows_saved_with_old_normalization(db_conn):
+    # Con la normalización vieja, la beta quedó con la clave del final.
+    upsert_releases(db_conn, [_record(version="1.12.0", raw_version="v1.12.0b1", has_breaking=True)])
+    other = ReleaseRecord(**{**_record().__dict__, "tool_slug": "dagster"})
+    upsert_releases(db_conn, [other])
+
+    before, inserted = replace_releases(
+        db_conn, "duckdb",
+        [_record(version="1.12.0-b1", raw_version="v1.12.0b1"), _record(version="1.12.0", raw_version="v1.12.0")],
+    )
+
+    assert (before, inserted) == (1, 2)
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT tool_slug, version, raw_version FROM fct_release ORDER BY tool_slug, version")
+        assert cur.fetchall() == [
+            ("dagster", "1.0.0", "1.0.0"),
+            ("duckdb", "1.12.0", "v1.12.0"),
+            ("duckdb", "1.12.0-b1", "v1.12.0b1"),
+        ]
+        cur.execute("SELECT count(*) FROM release_changes")
+        assert cur.fetchone()[0] == 0  # los cambios de la fila borrada se van en cascada
+
+
+def test_replace_releases_leaves_nothing_on_outer_rollback(db_conn):
+    # scripts/reingestar_releases.py sin --aplicar no debe dejar nada escrito.
+    # Mismo patrón que el script: transacción externa y psycopg.Rollback.
+    upsert_releases(db_conn, [_record(version="1.12.0", raw_version="v1.12.0b1")])
+
+    with db_conn.transaction():
+        replace_releases(db_conn, "duckdb", [_record(version="1.12.0-b1", raw_version="v1.12.0b1")])
+        raise psycopg.Rollback()
+
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT version, raw_version FROM fct_release")
+        assert cur.fetchall() == [("1.12.0", "v1.12.0b1")]

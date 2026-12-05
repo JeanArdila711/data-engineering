@@ -305,6 +305,18 @@ def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord]) -> i
 
     return inserted
 
+def replace_releases(conn: psycopg.Connection, tool_slug: str, records: list[ReleaseRecord]) -> tuple[int, int]:
+    """Borra los releases de una herramienta y guarda `records` en su lugar.
+
+    Para corregir filas que `upsert_releases` nunca reescribe (DO NOTHING),
+    p. ej. las guardadas con una normalización de versión vieja. Atómico:
+    si algo falla no queda la herramienta sin releases. Devuelve (antes, después).
+    """
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute("DELETE FROM fct_release WHERE tool_slug = %s", (tool_slug,))
+        before = cur.rowcount
+        return before, upsert_releases(conn, records)
+
 
 def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[str, int, str]]:
     """Registra una fuente 'rss' por feed declarado. Un tool puede tener varios feeds."""
