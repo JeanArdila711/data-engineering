@@ -229,7 +229,7 @@ def test_save_raw_fetch_stores_content_hash(db_conn):
 
 
 def test_upsert_releases_inserts_new(db_conn):
-    assert upsert_releases(db_conn, [_record()]) == 1
+    assert upsert_releases(db_conn, [_record()]) == (1, 0)
 
     with db_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM fct_release")
@@ -238,7 +238,7 @@ def test_upsert_releases_inserts_new(db_conn):
 
 def test_upsert_releases_is_idempotent(db_conn):
     upsert_releases(db_conn, [_record()])
-    assert upsert_releases(db_conn, [_record()]) == 0
+    assert upsert_releases(db_conn, [_record()]) == (0, 0)
 
     with db_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM fct_release")
@@ -719,9 +719,9 @@ def test_upsert_releases_isolates_a_release_whose_changes_fail(db_conn):
         _record(version="2.0.0"), changes=[ExtractedChange(kind="breaking", text="roto\x00")],
     )
 
-    inserted = upsert_releases(db_conn, [_record(version="1.0.0", has_breaking=True), bad, _record(version="3.0.0")])
+    result = upsert_releases(db_conn, [_record(version="1.0.0", has_breaking=True), bad, _record(version="3.0.0")])
 
-    assert inserted == 2
+    assert result == (2, 1)
     with db_conn.cursor() as cur:
         cur.execute("SELECT version FROM fct_release ORDER BY version")
         assert [r[0] for r in cur.fetchall()] == ["1.0.0", "3.0.0"]

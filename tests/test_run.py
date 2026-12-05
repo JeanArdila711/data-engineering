@@ -133,3 +133,20 @@ def test_run_does_not_grow_raw_fetches_when_payload_is_unchanged(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM raw_fetches")
         assert cur.fetchone()[0] == 1
+
+
+def test_run_counts_a_quarantined_release_as_failure(db_conn):
+    import dataclasses
+
+    from pipeline.changes import ExtractedChange
+    from tests.test_db import _record
+
+    bad = dataclasses.replace(
+        _record(version="2.0.0"), changes=[ExtractedChange(kind="breaking", text="roto\x00")],
+    )
+    summary = run(
+        db_conn, _catalog_of("duckdb"), token="x", ds=DS, now=NOW,
+        fetcher=_fake_fetcher({"duckdb": [_record(version="1.0.0"), bad]}),
+    )
+
+    assert (summary.releases_inserted, summary.failures) == (1, 1)

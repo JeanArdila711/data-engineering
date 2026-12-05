@@ -274,15 +274,17 @@ def save_raw_fetch(conn: psycopg.Connection, source_id: int, ds: date, payload: 
         )
 
 
-def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord], *, aislar: bool = True) -> int:
-    """Inserta releases nuevos por clave natural. Devuelve cuántos eran nuevos.
+def upsert_releases(
+    conn: psycopg.Connection, records: list[ReleaseRecord], *, aislar: bool = True
+) -> tuple[int, int]:
+    """Inserta releases nuevos por clave natural. Devuelve (nuevos, fallidos).
 
     Cada release va con sus cambios en una transacción (un savepoint si ya hay
     una externa): si falla a mitad no queda el release sin cambios, que DO
     NOTHING no repararía nunca. Con `aislar`, el release que falla va a
     cuarentena y el resto sigue; sin él, la excepción sube.
     """
-    inserted = 0
+    inserted = failed = 0
     for record in records:
         try:
             with conn.transaction(), conn.cursor() as cur:
@@ -295,7 +297,8 @@ def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord], *, a
                 conn, f"{record.tool_slug}:{record.raw_version}", "upsert_release",
                 f"{type(error).__name__}: {error}\n{traceback.format_exc()}",
             )
-    return inserted
+            failed += 1
+    return inserted, failed
 
 
 def _insert_release(cur: psycopg.Cursor, record: ReleaseRecord) -> int:
@@ -339,7 +342,7 @@ def replace_releases(conn: psycopg.Connection, tool_slug: str, records: list[Rel
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM fct_release WHERE tool_slug = %s", (tool_slug,))
         before = cur.rowcount
-        return before, upsert_releases(conn, records, aislar=False)
+        return before, upsert_releases(conn, records, aislar=False)[0]
 
 
 def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[str, int, str]]:

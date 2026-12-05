@@ -78,7 +78,11 @@ def run(
             continue
 
         save_raw_fetch(conn, source_id, ds, payload)
-        summary.releases_inserted += upsert_releases(conn, records)
+        inserted, failed = upsert_releases(conn, records)
+        summary.releases_inserted += inserted
+        # Un release en cuarentena no degrada la fuente (el fetch anduvo), pero
+        # la corrida sale en 1 para que el issue lo avise.
+        summary.failures += failed
         record_source_success(conn, source_id, now)
 
     return summary
