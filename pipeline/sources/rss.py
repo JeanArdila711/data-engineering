@@ -79,4 +79,8 @@ def parse_articles(payload: str) -> list[ArticleRecord]:
 
 def fetch_articles(url: str, **kwargs) -> tuple[str, list[ArticleRecord]]:
     result = fetch(url, **kwargs)
-    return result.body, parse_articles(result.body)
+    try:
+        return result.body, parse_articles(result.body)
+    except PermanentError as error:
+        error.payload = result.body  # raw primero: run_articles lo guarda igual
+        raise

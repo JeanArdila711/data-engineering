@@ -187,6 +187,29 @@ def test_run_records_source_failure_on_feed_error(db_conn):
         assert cur.fetchone()[0] == 1
 
 
+def test_run_saves_raw_payload_of_unreadable_feed(db_conn, monkeypatch):
+    # Raw primero: un feed mudado que devuelve HTML falla, pero su respuesta
+    # queda en raw_fetches para ver qué llegó.
+    from pipeline.fetch import FetchResult
+    from pipeline.run_articles import run
+    from pipeline.sources import rss
+
+    html = "<html><body><p>Página movida</p></body></html>"
+    monkeypatch.setattr(rss, "fetch", lambda url, **kw: FetchResult(body=html, status=200, url=url))
+    catalog = Catalog(tools=[Tool(
+        slug="duckdb", name="DuckDB", category="test",
+        feeds=[{"kind": "rss", "url": "https://x"}],
+    )])
+
+    summary = run(db_conn, catalog, ROADMAP_VACIO, GLOSARIO_VACIO, llm_client=None, ds=DS, now=NOW,
+                  fetcher=rss.fetch_articles)
+
+    assert summary.failures == 1
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT payload FROM raw_fetches")
+        assert cur.fetchall() == [(html,)]
+
+
 def test_run_mines_candidates_from_unmatched_articles(db_conn):
     from pipeline.run_articles import run
 

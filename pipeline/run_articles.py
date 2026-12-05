@@ -209,6 +209,9 @@ def run(
         except Exception as error:
             logger.error("fetch de feed falló | fuente=%s url=%s", tool_slug, url, exc_info=True)
             quarantine(conn, f"{tool_slug}:rss", "fetch", f"{type(error).__name__}: {error}\n{traceback.format_exc()}")
+            # Un feed ilegible sí trajo respuesta: se guarda para ver qué devolvió.
+            if (raw := getattr(error, "payload", None)) is not None:
+                save_raw_fetch(conn, source_id, ds, raw)
             record_source_failure(conn, source_id)
             summary.failures += 1
             continue
