@@ -7,6 +7,7 @@ from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 from pipeline.config import Catalog
 from pipeline.glosario import Glosario
@@ -485,21 +486,20 @@ def anchor_rejection_stats(conn: psycopg.Connection, now: datetime) -> tuple[int
         return rejected, accepted
 
 
-# El volumen real es de ~1-2 artículos nuevos por día entre las 10 herramientas;
-# dos semanas sin que entre un release ni un artículo no es una semana tranquila,
-# es un pipeline que corre en verde y no trae nada (fuente cambiada, feed caído
-# sin error, repo que dejó de publicar). Un fallo así no lo ve el orquestador.
-DATA_STALE_AFTER_DAYS = 14
+# Frescura por tabla: un feed que cambia de formato y devuelve 0 entradas no
+# alerta mientras entren releases, ni al revés. Umbrales:
+# - artículos: ~1-2 nuevos por día entre las 10 herramientas; una semana sin
+#   ninguno no es una semana tranquila.
+# - releases: 10 herramientas publican cada pocas semanas; dos sin ninguno es
+#   un pipeline que corre en verde y no trae nada.
+# Calibrar si el volumen cambia.
+DATA_STALE_AFTER_DAYS = {"articles": 7, "fct_release": 14}
 
 
-def newest_ingest_at(conn: psycopg.Connection) -> datetime | None:
-    """Cuándo entró el último release o artículo. None si la base está vacía."""
+def newest_ingest_at(conn: psycopg.Connection, table: str) -> datetime | None:
+    """Cuándo entró la última fila de `table`. None si está vacía."""
     with conn.cursor() as cur:
-        cur.execute(
-            "SELECT max(t) FROM ("
-            "SELECT max(ingested_at) AS t FROM articles "
-            "UNION ALL SELECT max(ingested_at) FROM fct_release) x"
-        )
+        cur.execute(sql.SQL("SELECT max(ingested_at) FROM {}").format(sql.Identifier(table)))
         return cur.fetchone()[0]
 
 

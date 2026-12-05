@@ -228,3 +228,47 @@ def test_staleness_alert_does_not_repeat_inside_the_window(db_conn):
     assert send_staleness_alert(db_conn, "o/r", "tok", NOW, opener=opener) == 1
     assert send_staleness_alert(db_conn, "o/r", "tok", NOW + timedelta(days=3), opener=opener) == 0
     assert send_staleness_alert(db_conn, "o/r", "tok", NOW + timedelta(days=15), opener=opener) == 1
+
+
+def _release_ingested_at(conn, at: datetime) -> None:
+    with conn.cursor() as cur:
+        cur.execute(
+            "INSERT INTO fct_release (tool_slug, version, raw_version, published_at, source_url, has_breaking, body, ingested_at) "
+            "VALUES ('duckdb', '1.0.0', '1.0.0', %s, 'https://r', FALSE, '', %s)",
+            (at, at),
+        )
+
+
+def test_staleness_alert_evaluates_releases_even_if_articles_are_fresh(db_conn):
+    from pipeline.alerts import send_staleness_alert
+
+    _article_ingested_at(db_conn, NOW - timedelta(days=1))
+    _release_ingested_at(db_conn, NOW - timedelta(days=30))
+    calls, opener = _collect()
+
+    assert send_staleness_alert(db_conn, "o/r", "tok", NOW, opener=opener) == 1
+    assert "releases" in calls[0][0]
+
+
+def test_staleness_alert_evaluates_articles_even_if_releases_are_fresh(db_conn):
+    from pipeline.alerts import send_staleness_alert
+
+    _article_ingested_at(db_conn, NOW - timedelta(days=10))
+    _release_ingested_at(db_conn, NOW - timedelta(days=1))
+    calls, opener = _collect()
+
+    assert send_staleness_alert(db_conn, "o/r", "tok", NOW, opener=opener) == 1
+    assert "artículos" in calls[0][0]
+
+
+def test_staleness_alert_windows_are_per_table(db_conn):
+    # Alertar por releases no silencia la alerta de artículos.
+    from pipeline.alerts import send_staleness_alert
+
+    _release_ingested_at(db_conn, NOW - timedelta(days=30))
+    calls, opener = _collect()
+    assert send_staleness_alert(db_conn, "o/r", "tok", NOW, opener=opener) == 1
+
+    _article_ingested_at(db_conn, NOW - timedelta(days=30))
+    assert send_staleness_alert(db_conn, "o/r", "tok", NOW, opener=opener) == 1
+    assert "artículos" in calls[1][0]

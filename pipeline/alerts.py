@@ -141,31 +141,37 @@ def send_anchor_rejection_alert(conn, repo: str, token: str, now: datetime, open
 
 
 STALENESS_ALERT_KEY = "data-staleness"
+_STALENESS_NOMBRE = {"articles": "artículos", "fct_release": "releases"}
 
 
 def send_staleness_alert(conn, repo: str, token: str, now: datetime, opener=_open_issue) -> int:
-    """Abre un issue si no entró ningún release ni artículo en DATA_STALE_AFTER_DAYS.
-    Como mucho uno por ventana. Una base vacía no alerta. Devuelve 1 si abrió."""
-    newest = newest_ingest_at(conn)
-    if newest is None:
-        return 0
-    age_days = (now - newest).days
-    if age_days < DATA_STALE_AFTER_DAYS:
-        return 0
-    if alert_sent_within(conn, STALENESS_ALERT_KEY, now, DATA_STALE_AFTER_DAYS):
-        return 0
-    opener(
-        repo, token,
-        title=f"Sin datos nuevos hace {age_days} días",
-        body=(
-            f"No entró ningún release ni artículo en {age_days} días (umbral {DATA_STALE_AFTER_DAYS}). "
-            "El pipeline corre en verde, así que no es un fallo ruidoso: revisá si alguna fuente cambió de "
-            "formato o dejó de publicar (`sources.last_success_at` y las filas nuevas de `fct_release` y `articles`)."
-        ),
-        labels=["data-staleness"],
-    )
-    mark_alert_sent(conn, STALENESS_ALERT_KEY, now)
-    return 1
+    """Abre un issue por tabla (releases, artículos) en la que no entró nada en
+    su umbral de DATA_STALE_AFTER_DAYS. Cada tabla tiene su ventana en
+    alert_state: como mucho uno por tabla y ventana. Una tabla vacía no alerta.
+    Devuelve cuántos abrió."""
+    opened = 0
+    for table, stale_after in DATA_STALE_AFTER_DAYS.items():
+        newest = newest_ingest_at(conn, table)
+        if newest is None:
+            continue
+        age_days = (now - newest).days
+        key = f"{STALENESS_ALERT_KEY}:{table}"
+        if age_days < stale_after or alert_sent_within(conn, key, now, stale_after):
+            continue
+        nombre = _STALENESS_NOMBRE[table]
+        opener(
+            repo, token,
+            title=f"Sin {nombre} nuevos hace {age_days} días",
+            body=(
+                f"No entró ningún registro en `{table}` en {age_days} días (umbral {stale_after}). "
+                "El pipeline corre en verde, así que no es un fallo ruidoso: revisá si alguna fuente cambió de "
+                f"formato o dejó de publicar (`sources.last_success_at` y las filas nuevas de `{table}`)."
+            ),
+            labels=["data-staleness"],
+        )
+        mark_alert_sent(conn, key, now)
+        opened += 1
+    return opened
 
 
 def main() -> int:
