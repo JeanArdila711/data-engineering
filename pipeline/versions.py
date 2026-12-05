@@ -10,7 +10,12 @@ _VERSION_RE = re.compile(
     r"(?P<major>\d+)"
     r"(?:\.(?P<minor>\d+))?"
     r"(?:\.(?P<patch>\d+))?"
-    r"(?:[-+](?P<pre>[0-9A-Za-z][0-9A-Za-z.-]*))?"
+    r"(?:[-+](?P<pre>[0-9A-Za-z][0-9A-Za-z.-]*)"
+    # PEP 440 pega el sufijo al número (1.12.0b1, 3.1.0rc1, 1.9.0.pre0). Sin
+    # esta rama, la beta normaliza igual que el final y le roba la clave.
+    # Exige el número del sufijo para no tomar palabras como "backport".
+    r"|\.?(?P<pep>(?:alpha|beta|rc|pre|dev|post|a|b)\d+)(?![A-Za-z]))?",
+    re.IGNORECASE,
 )
 
 
@@ -26,7 +31,8 @@ def normalize_version(raw: str) -> str | None:
     major = match.group("major")
     minor = match.group("minor") or "0"
     patch = match.group("patch") or "0"
-    pre = match.group("pre")
+    pep = match.group("pep")
+    pre = match.group("pre") or (pep.lower() if pep else None)
 
     version = f"{major}.{minor}.{patch}"
     return f"{version}-{pre}" if pre else version

@@ -4,12 +4,13 @@ El catálogo es dato, no código: este módulo es lo único que sabe leerlo,
 y ningún otro módulo del pipeline conoce herramientas concretas.
 """
 
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class FeedConfig(BaseModel):
@@ -25,9 +26,22 @@ class Tool(BaseModel):
     repo: str | None = None
     # False si el repo publica tags y no GitHub Releases (Spark, Kafka, Flink).
     github_releases: bool = True
+    # Regex sobre tag_name para repos que publican varios artefactos (el helm
+    # chart y los SDKs de Airflow, los crates rs- de Polars). Sin patrón entra todo.
+    tag_pattern: str | None = None
     homepage: str | None = None
     aliases: list[str] = Field(default_factory=list)
     feeds: list[FeedConfig] = Field(default_factory=list)
+
+    @field_validator("tag_pattern")
+    @classmethod
+    def _tag_pattern_compiles(cls, value: str | None) -> str | None:
+        if value is not None:
+            try:
+                re.compile(value)
+            except re.error as exc:
+                raise ValueError(f"tag_pattern no es una regex válida: {exc}") from exc
+        return value
 
 
 class Catalog(BaseModel):

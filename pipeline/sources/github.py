@@ -6,6 +6,7 @@ no decide qué herramientas existen, no orquesta.
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -71,12 +72,17 @@ def parse_releases(tool: Tool, payload: str) -> list[ReleaseRecord]:
     """Convierte el JSON de la API en registros válidos, descartando lo que no lo es."""
     entries = json.loads(payload)
     records: list[ReleaseRecord] = []
+    pattern = re.compile(tool.tag_pattern) if tool.tag_pattern else None
+    foreign = 0
 
     for entry in entries:
         if entry.get("draft"):
             continue
 
         raw_tag = entry.get("tag_name") or ""
+        if pattern and not pattern.search(raw_tag):
+            foreign += 1
+            continue
         version = normalize_version(raw_tag)
         published_at = _parse_timestamp(entry.get("published_at"))
         if version is None or published_at is None:
@@ -102,6 +108,11 @@ def parse_releases(tool: Tool, payload: str) -> list[ReleaseRecord]:
             )
         )
 
+    if foreign:
+        logger.info(
+            "%d tags descartados por tag_pattern | herramienta=%s patron=%r",
+            foreign, tool.slug, tool.tag_pattern,
+        )
     return records
 
 

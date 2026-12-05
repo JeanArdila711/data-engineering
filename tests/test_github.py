@@ -247,3 +247,45 @@ def test_parse_releases_keeps_original_body():
     )
 
     assert parse_releases(TOOL, payload)[0].body == "texto original exacto"
+
+
+def _release(tag: str) -> dict:
+    return {
+        "tag_name": tag,
+        "draft": False,
+        "published_at": "2026-01-01T00:00:00Z",
+        "html_url": f"https://example.com/{tag}",
+        "body": "",
+    }
+
+
+def test_parse_releases_keeps_only_tags_matching_tag_pattern(caplog):
+    # apache/airflow publica en el mismo repo el helm chart y los SDKs.
+    tool = Tool(
+        slug="airflow", name="Apache Airflow", category="orchestration",
+        repo="apache/airflow", tag_pattern=r"^\d+\.\d+\.\d+",
+    )
+    payload = json.dumps([
+        _release("3.1.0"), _release("helm-chart/1.22.0"), _release("3.1.0rc1"),
+        _release("ts-sdk/1.0.0"), _release("airflow-ctl/0.1.5"),
+    ])
+
+    with caplog.at_level("INFO"):
+        records = parse_releases(tool, payload)
+
+    assert [r.raw_version for r in records] == ["3.1.0", "3.1.0rc1"]
+    assert "3 tags" in caplog.text and "airflow" in caplog.text
+
+
+def test_parse_releases_without_tag_pattern_keeps_every_tag():
+    payload = json.dumps([_release("v1.0.0"), _release("other/2.0.0")])
+
+    assert len(parse_releases(TOOL, payload)) == 2
+
+
+def test_tool_rejects_invalid_tag_pattern():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Tool(slug="x", name="X", category="c", tag_pattern="(sin cerrar")

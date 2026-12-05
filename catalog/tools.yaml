@@ -4,6 +4,8 @@ tools:
     category: orchestration
     vendor: Apache Software Foundation
     repo: apache/airflow
+    # El repo publica también helm-chart/, airflow-ctl/, upgrade-check/ y los SDKs.
+    tag_pattern: '^\d+\.\d+\.\d+'
     homepage: https://airflow.apache.org
     aliases: [apache airflow]
     feeds:
@@ -55,6 +57,8 @@ tools:
     name: Polars
     category: dataframe
     repo: pola-rs/polars
+    # py- es la librería de Python; rs- son los crates de Rust, con otra numeración.
+    tag_pattern: '^py-'
     homepage: https://pola.rs
     aliases: []
     feeds:

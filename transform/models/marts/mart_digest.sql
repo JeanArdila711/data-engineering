@@ -29,6 +29,8 @@ recent_articles as (
                 'summary_en', s_en.text,
                 'summary_es', s_es.text
             )
+            -- El front muestra los primeros: sin orden, el "top" era arbitrario.
+            order by a.relevance_score desc nulls last, a.published_at desc, a.article_id
         ) filter (where s_en.text is not null) as top_articles_7d
     from {{ ref('stg_article_mentions') }} as m
     inner join {{ ref('stg_articles') }} as a on m.article_id = a.article_id
