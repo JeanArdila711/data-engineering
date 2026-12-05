@@ -358,6 +358,14 @@ def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[
     return refs
 
 
+# Un texto corto no identifica una pieza: todo artículo sin descripción tiene
+# el mismo hash, y plantillas como "Polars 1.12.0 is out. Read the release
+# notes on GitHub." superan 0.85 de similitud entre versiones distintas
+# (decisión 13: dos coberturas distintas no son duplicados). Por debajo del
+# piso solo deduplica la URL (UNIQUE url_normalized).
+MIN_DEDUP_CONTENT_CHARS = 80
+
+
 def find_duplicate_article(
     conn: psycopg.Connection,
     content_hash: str,
@@ -369,8 +377,11 @@ def find_duplicate_article(
     El fallback compara `summary_text` (no la URL): el caso real de republicación
     es el mismo artículo con URLs de dominios distintos, así que el contenido es
     la señal que importa. `articles_content_trgm_idx` (migración 002) indexa esa
-    columna para esta consulta.
+    columna para esta consulta. Un texto de menos de MIN_DEDUP_CONTENT_CHARS
+    nunca es duplicado.
     """
+    if len(" ".join(summary_text.split())) < MIN_DEDUP_CONTENT_CHARS:
+        return None
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM articles WHERE content_hash = %s LIMIT 1", (content_hash,))
         row = cur.fetchone()

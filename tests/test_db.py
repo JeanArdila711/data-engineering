@@ -366,7 +366,7 @@ def test_upsert_mentions_links_tools_to_article(db_conn):
 
 def test_find_duplicate_article_matches_by_content_hash(db_conn):
     source_id = _feed_source_id(db_conn)
-    text = "mismo contenido, otra url"
+    text = "mismo contenido, otra url: " + "DuckDB 1.5 trae cambios en la API de extensiones. " * 2
     fp = content_fingerprint(text)
     upsert_article(db_conn, source_id, _article_record("https://a.com/1"), "https://a.com/1", fp, 0.5)
 
@@ -747,3 +747,23 @@ def test_replace_releases_fails_whole_if_one_release_fails(db_conn):
         cur.execute("SELECT version FROM fct_release")
         assert cur.fetchall() == [("1.0.0",)]
 
+
+# ---- Dedup por contenido: un texto corto no colapsa artículos distintos ----
+
+def test_find_duplicate_article_ignores_empty_content(db_conn):
+    source_id = _feed_source_id(db_conn)
+    upsert_article(db_conn, source_id, _article_record("https://a.com/1", text=""), "https://a.com/1",
+                   content_fingerprint(""), 0.5)
+
+    assert find_duplicate_article(db_conn, content_fingerprint(""), "") is None
+
+
+def test_find_duplicate_article_ignores_short_template_content(db_conn):
+    source_id = _feed_source_id(db_conn)
+    # Similitud trigram 0.96: dos releases distintos con la misma plantilla.
+    first = "Polars 1.12.0 is out. Read the release notes on GitHub."
+    upsert_article(db_conn, source_id, _article_record("https://a.com/1", text=first), "https://a.com/1",
+                   content_fingerprint(first), 0.5)
+
+    second = "Polars 1.12.1 is out. Read the release notes on GitHub."
+    assert find_duplicate_article(db_conn, content_fingerprint(second), second) is None
