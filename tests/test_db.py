@@ -707,3 +707,43 @@ def test_upsert_releases_stores_every_change_of_a_release(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT text FROM release_changes ORDER BY text")
         assert [r[0] for r in cur.fetchall()] == ["cambio 0", "cambio 1", "cambio 2"]
+
+
+# ---- Un ítem que falla no deja nada a medias ni corta el resto ----
+
+def test_upsert_releases_isolates_a_release_whose_changes_fail(db_conn):
+    # Un NUL en el texto de un cambio revienta el INSERT de release_changes
+    # después de insertar el release: sin transacción quedaba el release sin
+    # cambios, y DO NOTHING no lo reparaba nunca.
+    bad = dataclasses.replace(
+        _record(version="2.0.0"), changes=[ExtractedChange(kind="breaking", text="roto\x00")],
+    )
+
+    inserted = upsert_releases(db_conn, [_record(version="1.0.0", has_breaking=True), bad, _record(version="3.0.0")])
+
+    assert inserted == 2
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT version FROM fct_release ORDER BY version")
+        assert [r[0] for r in cur.fetchall()] == ["1.0.0", "3.0.0"]
+        cur.execute("SELECT count(*) FROM release_changes")
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT source_ref, stage FROM quarantine")
+        assert cur.fetchall() == [("duckdb:2.0.0", "upsert_release")]
+
+
+def test_replace_releases_fails_whole_if_one_release_fails(db_conn):
+    # El script de corrección no puede borrar y reinsertar a medias.
+    upsert_releases(db_conn, [_record(version="1.0.0")])
+    bad = dataclasses.replace(_record(version="2.0.0"), body="roto\x00")
+
+    try:
+        replace_releases(db_conn, "duckdb", [_record(version="1.0.1"), bad])
+    except psycopg.DataError:
+        pass
+    else:
+        raise AssertionError("replace_releases debió fallar")
+
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT version FROM fct_release")
+        assert cur.fetchall() == [("1.0.0",)]
+

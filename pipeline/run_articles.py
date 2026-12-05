@@ -237,11 +237,22 @@ def run(
             linked = _has_recent_release(conn, mentions, now)
             score = score_article(mentions, record.published_at, now, linked)
 
-            article_id = upsert_article(conn, source_id, record, url_norm, fingerprint, score)
+            # Artículo y menciones son todo o nada: un artículo sin menciones
+            # queda fuera de los marts y find_duplicate_article lo da por visto,
+            # así que nunca se repararía. Un fallo revierte solo este artículo.
+            try:
+                with conn.transaction():
+                    article_id = upsert_article(conn, source_id, record, url_norm, fingerprint, score)
+                    if article_id is not None:
+                        upsert_mentions(conn, article_id, mentions)
+            except Exception as error:
+                logger.error("artículo falló | url=%s", record.url, exc_info=True)
+                quarantine(conn, record.url, "upsert_article", f"{type(error).__name__}: {error}\n{traceback.format_exc()}")
+                summary.failures += 1
+                continue
             if article_id is None:
                 continue
 
-            upsert_mentions(conn, article_id, mentions)
             summary.articles_inserted += 1
             scored_today.append((score, article_id))
 

@@ -1,6 +1,8 @@
 """Acceso a Postgres: conexión, migraciones y escrituras idempotentes."""
 
 import hashlib
+import logging
+import traceback
 from datetime import date, datetime
 from pathlib import Path
 
@@ -10,6 +12,8 @@ from pipeline.config import Catalog
 from pipeline.glosario import Glosario
 from pipeline.roadmap import Roadmap
 from pipeline.sources.github import ReleaseRecord
+
+logger = logging.getLogger("de_radar.db")
 
 _MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -269,54 +273,72 @@ def save_raw_fetch(conn: psycopg.Connection, source_id: int, ds: date, payload: 
         )
 
 
-def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord]) -> int:
-    """Inserta releases nuevos por clave natural. Devuelve cuántos eran nuevos."""
+def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord], *, aislar: bool = True) -> int:
+    """Inserta releases nuevos por clave natural. Devuelve cuántos eran nuevos.
+
+    Cada release va con sus cambios en una transacción (un savepoint si ya hay
+    una externa): si falla a mitad no queda el release sin cambios, que DO
+    NOTHING no repararía nunca. Con `aislar`, el release que falla va a
+    cuarentena y el resto sigue; sin él, la excepción sube.
+    """
     inserted = 0
-    with conn.cursor() as cur:
-        for record in records:
-            cur.execute(
-                "INSERT INTO fct_release "
-                "(tool_slug, version, raw_version, published_at, source_url, has_breaking, body) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (tool_slug, version) DO NOTHING "
-                "RETURNING id",
-                (
-                    record.tool_slug,
-                    record.version,
-                    record.raw_version,
-                    record.published_at,
-                    record.source_url,
-                    record.has_breaking,
-                    record.body,
-                ),
+    for record in records:
+        try:
+            with conn.transaction(), conn.cursor() as cur:
+                inserted += _insert_release(cur, record)
+        except Exception as error:
+            if not aislar:
+                raise
+            logger.error("release falló | herramienta=%s tag=%s", record.tool_slug, record.raw_version, exc_info=True)
+            quarantine(
+                conn, f"{record.tool_slug}:{record.raw_version}", "upsert_release",
+                f"{type(error).__name__}: {error}\n{traceback.format_exc()}",
             )
-            row = cur.fetchone()
-            if row is None:
-                continue
-
-            inserted += 1
-            release_id = row[0]
-            # En lote: un release de Airflow trae ~40 cambios y, uno por uno,
-            # cada uno era un viaje de ida y vuelta a Neon.
-            cur.executemany(
-                "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
-                "ON CONFLICT (release_id, kind, text) DO NOTHING",
-                [(release_id, change.kind, change.text) for change in record.changes],
-            )
-
     return inserted
+
+
+def _insert_release(cur: psycopg.Cursor, record: ReleaseRecord) -> int:
+    cur.execute(
+        "INSERT INTO fct_release "
+        "(tool_slug, version, raw_version, published_at, source_url, has_breaking, body) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (tool_slug, version) DO NOTHING "
+        "RETURNING id",
+        (
+            record.tool_slug,
+            record.version,
+            record.raw_version,
+            record.published_at,
+            record.source_url,
+            record.has_breaking,
+            record.body,
+        ),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return 0
+    # En lote: un release de Airflow trae ~40 cambios y, uno por uno,
+    # cada uno era un viaje de ida y vuelta a Neon.
+    cur.executemany(
+        "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
+        "ON CONFLICT (release_id, kind, text) DO NOTHING",
+        [(row[0], change.kind, change.text) for change in record.changes],
+    )
+    return 1
+
 
 def replace_releases(conn: psycopg.Connection, tool_slug: str, records: list[ReleaseRecord]) -> tuple[int, int]:
     """Borra los releases de una herramienta y guarda `records` en su lugar.
 
     Para corregir filas que `upsert_releases` nunca reescribe (DO NOTHING),
     p. ej. las guardadas con una normalización de versión vieja. Atómico:
-    si algo falla no queda la herramienta sin releases. Devuelve (antes, después).
+    si algo falla no queda la herramienta sin releases ni con una parte, por
+    eso no aísla por release. Devuelve (antes, después).
     """
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM fct_release WHERE tool_slug = %s", (tool_slug,))
         before = cur.rowcount
-        return before, upsert_releases(conn, records)
+        return before, upsert_releases(conn, records, aislar=False)
 
 
 def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[str, int, str]]:
