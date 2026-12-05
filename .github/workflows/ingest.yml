@@ -30,7 +30,14 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Pasos desacoplados: cada uno corre aunque el anterior falle (cada uno es
+      # idempotente y escribe con transacción por ítem). El job sigue en rojo si
+      # alguno falla, así que el issue y el /fail de healthchecks siguen saliendo.
+      # Los timeout por paso suman el del job: un Gemini colgado agota su paso,
+      # no la corrida.
       - name: Ingestar releases
+        id: releases
+        timeout-minutes: 5
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           # El token automático del job no vence. El PAT anterior (secret
@@ -39,6 +46,9 @@ jobs:
         run: uv run python -m pipeline.run
 
       - name: Ingestar artículos
+        id: articles
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -47,6 +57,9 @@ jobs:
         run: uv run python -m pipeline.run_articles
 
       - name: Sincronizar la ruta
+        id: ruta
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -54,7 +67,13 @@ jobs:
           GEMINI_MODEL_JUDGE: ${{ vars.GEMINI_MODEL_JUDGE }}
         run: uv run python -m pipeline.run_roadmap
 
+      # Reconstruye con lo último bueno de cada fuente aunque un paso de arriba
+      # haya fallado. build intercala run y test en orden del DAG: un mart que no
+      # pasa sus tests no deja downstream reconstruido encima.
       - name: Transformar con dbt
+        id: dbt
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
         working-directory: transform
         env:
           PGHOST: ${{ secrets.PGHOST }}
@@ -62,35 +81,52 @@ jobs:
           PGPASSWORD: ${{ secrets.PGPASSWORD }}
           PGPORT: ${{ secrets.PGPORT }}
           PGDATABASE: ${{ secrets.PGDATABASE }}
-        run: |
-          uv run dbt run
-          uv run dbt test
+        run: uv run dbt build
 
+      # Solo con marts que pasaron sus tests; si no, el sitio queda con el caché anterior.
       - name: Revalidar el sitio
+        if: ${{ !cancelled() && steps.dbt.outcome == 'success' }}
+        timeout-minutes: 2
+        env:
+          VERCEL_APP_URL: ${{ secrets.VERCEL_APP_URL }}
+          REVALIDATE_SECRET: ${{ secrets.REVALIDATE_SECRET }}
         run: |
-          curl -sf -X POST "${{ secrets.VERCEL_APP_URL }}/api/revalidate" \
-            -H "x-revalidate-secret: ${{ secrets.REVALIDATE_SECRET }}"
+          curl -fsS -m 30 --retry 3 -o /dev/null -X POST "$VERCEL_APP_URL/api/revalidate" \
+            -H "x-revalidate-secret: $REVALIDATE_SECRET"
 
       - name: Enviar alertas
         if: always()
+        timeout-minutes: 3
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: uv run python -m pipeline.alerts
 
-      - name: Abrir issue si la corrida falló
-        if: failure()
+      # cancelled() cubre el timeout del job (run 44116368498 murió sin issue).
+      # Un issue por incidente: si ya hay uno abierto, se comenta.
+      - name: Abrir o actualizar el issue de falla
+        if: ${{ failure() || cancelled() }}
         uses: actions/github-script@v7
         with:
           script: |
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `Ingesta falló — ${new Date().toISOString().slice(0, 10)}`,
-              body: `La corrida diaria falló.\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
-              labels: ['pipeline-failure']
-            })
+            const { owner, repo } = context.repo;
+            const day = new Date().toISOString().slice(0, 10);
+            const steps = ${{ toJSON(steps) }};
+            const failed = Object.entries(steps)
+              .filter(([, s]) => s.outcome === 'failure' || s.outcome === 'cancelled')
+              .map(([id]) => id).join(', ') || 'job cancelado';
+            const line = `${day}: falló \`${failed}\`. Run: ${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const { data: open } = await github.rest.issues.listForRepo({
+              owner, repo, labels: 'pipeline-failure', state: 'open', per_page: 1,
+            });
+            if (open.length) {
+              await github.rest.issues.createComment({ owner, repo, issue_number: open[0].number, body: line });
+            } else {
+              await github.rest.issues.create({
+                owner, repo, title: `Ingesta falló — ${day}`, body: line, labels: ['pipeline-failure'],
+              });
+            }
 
       # Dead-man switch: healthchecks.io avisa si el ping no llega (el cron dejó
       # de dispararse) o si llega a /fail (la corrida falló o se canceló). Va
