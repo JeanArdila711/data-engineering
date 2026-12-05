@@ -557,3 +557,35 @@ def test_glossary_mining_skips_names_of_catalog_tools(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT normalized_term FROM glossary_candidates")
         assert {row[0] for row in cur.fetchall()} == {"circuit breaker"}
+
+
+def test_a_failing_article_rolls_back_alone_and_the_run_continues(db_conn, monkeypatch):
+    # upsert_article confirmó y upsert_mentions reventó: sin transacción quedaba
+    # un artículo sin menciones que find_duplicate_article daba por visto.
+    import pipeline.run_articles as mod
+
+    real = mod.upsert_mentions
+
+    def _flaky(conn, article_id, slugs):
+        with conn.cursor() as cur:
+            cur.execute("SELECT url FROM articles WHERE id = %s", (article_id,))
+            if cur.fetchone()[0].endswith("/b"):
+                raise RuntimeError("corte de conexión")
+        real(conn, article_id, slugs)
+
+    monkeypatch.setattr(mod, "upsert_mentions", _flaky)
+    records = [
+        _record("https://duckdb.org/a", "DuckDB 1.5 salió hoy con mejoras"),
+        _record("https://duckdb.org/b", "DuckDB tiene un nuevo motor de ventanas"),
+        _record("https://duckdb.org/c", "DuckDB y Parquet: guía de lectura"),
+    ]
+
+    summary = _run(db_conn, _FakeLLM(), records)
+
+    assert summary.articles_inserted == 2
+    assert summary.failures == 1
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT url FROM articles ORDER BY url")
+        assert [r[0] for r in cur.fetchall()] == ["https://duckdb.org/a", "https://duckdb.org/c"]
+        cur.execute("SELECT source_ref, stage FROM quarantine")
+        assert cur.fetchall() == [("https://duckdb.org/b", "upsert_article")]

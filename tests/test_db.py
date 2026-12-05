@@ -366,7 +366,7 @@ def test_upsert_mentions_links_tools_to_article(db_conn):
 
 def test_find_duplicate_article_matches_by_content_hash(db_conn):
     source_id = _feed_source_id(db_conn)
-    text = "mismo contenido, otra url"
+    text = "mismo contenido, otra url: " + "DuckDB 1.5 trae cambios en la API de extensiones. " * 2
     fp = content_fingerprint(text)
     upsert_article(db_conn, source_id, _article_record("https://a.com/1"), "https://a.com/1", fp, 0.5)
 
@@ -707,3 +707,63 @@ def test_upsert_releases_stores_every_change_of_a_release(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT text FROM release_changes ORDER BY text")
         assert [r[0] for r in cur.fetchall()] == ["cambio 0", "cambio 1", "cambio 2"]
+
+
+# ---- Un ítem que falla no deja nada a medias ni corta el resto ----
+
+def test_upsert_releases_isolates_a_release_whose_changes_fail(db_conn):
+    # Un NUL en el texto de un cambio revienta el INSERT de release_changes
+    # después de insertar el release: sin transacción quedaba el release sin
+    # cambios, y DO NOTHING no lo reparaba nunca.
+    bad = dataclasses.replace(
+        _record(version="2.0.0"), changes=[ExtractedChange(kind="breaking", text="roto\x00")],
+    )
+
+    inserted = upsert_releases(db_conn, [_record(version="1.0.0", has_breaking=True), bad, _record(version="3.0.0")])
+
+    assert inserted == 2
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT version FROM fct_release ORDER BY version")
+        assert [r[0] for r in cur.fetchall()] == ["1.0.0", "3.0.0"]
+        cur.execute("SELECT count(*) FROM release_changes")
+        assert cur.fetchone()[0] == 1
+        cur.execute("SELECT source_ref, stage FROM quarantine")
+        assert cur.fetchall() == [("duckdb:2.0.0", "upsert_release")]
+
+
+def test_replace_releases_fails_whole_if_one_release_fails(db_conn):
+    # El script de corrección no puede borrar y reinsertar a medias.
+    upsert_releases(db_conn, [_record(version="1.0.0")])
+    bad = dataclasses.replace(_record(version="2.0.0"), body="roto\x00")
+
+    try:
+        replace_releases(db_conn, "duckdb", [_record(version="1.0.1"), bad])
+    except psycopg.DataError:
+        pass
+    else:
+        raise AssertionError("replace_releases debió fallar")
+
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT version FROM fct_release")
+        assert cur.fetchall() == [("1.0.0",)]
+
+
+# ---- Dedup por contenido: un texto corto no colapsa artículos distintos ----
+
+def test_find_duplicate_article_ignores_empty_content(db_conn):
+    source_id = _feed_source_id(db_conn)
+    upsert_article(db_conn, source_id, _article_record("https://a.com/1", text=""), "https://a.com/1",
+                   content_fingerprint(""), 0.5)
+
+    assert find_duplicate_article(db_conn, content_fingerprint(""), "") is None
+
+
+def test_find_duplicate_article_ignores_short_template_content(db_conn):
+    source_id = _feed_source_id(db_conn)
+    # Similitud trigram 0.96: dos releases distintos con la misma plantilla.
+    first = "Polars 1.12.0 is out. Read the release notes on GitHub."
+    upsert_article(db_conn, source_id, _article_record("https://a.com/1", text=first), "https://a.com/1",
+                   content_fingerprint(first), 0.5)
+
+    second = "Polars 1.12.1 is out. Read the release notes on GitHub."
+    assert find_duplicate_article(db_conn, content_fingerprint(second), second) is None

@@ -1,15 +1,20 @@
 """Acceso a Postgres: conexión, migraciones y escrituras idempotentes."""
 
 import hashlib
+import logging
+import traceback
 from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
+from psycopg import sql
 
 from pipeline.config import Catalog
 from pipeline.glosario import Glosario
 from pipeline.roadmap import Roadmap
 from pipeline.sources.github import ReleaseRecord
+
+logger = logging.getLogger("de_radar.db")
 
 _MIGRATIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -269,54 +274,72 @@ def save_raw_fetch(conn: psycopg.Connection, source_id: int, ds: date, payload: 
         )
 
 
-def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord]) -> int:
-    """Inserta releases nuevos por clave natural. Devuelve cuántos eran nuevos."""
+def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord], *, aislar: bool = True) -> int:
+    """Inserta releases nuevos por clave natural. Devuelve cuántos eran nuevos.
+
+    Cada release va con sus cambios en una transacción (un savepoint si ya hay
+    una externa): si falla a mitad no queda el release sin cambios, que DO
+    NOTHING no repararía nunca. Con `aislar`, el release que falla va a
+    cuarentena y el resto sigue; sin él, la excepción sube.
+    """
     inserted = 0
-    with conn.cursor() as cur:
-        for record in records:
-            cur.execute(
-                "INSERT INTO fct_release "
-                "(tool_slug, version, raw_version, published_at, source_url, has_breaking, body) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (tool_slug, version) DO NOTHING "
-                "RETURNING id",
-                (
-                    record.tool_slug,
-                    record.version,
-                    record.raw_version,
-                    record.published_at,
-                    record.source_url,
-                    record.has_breaking,
-                    record.body,
-                ),
+    for record in records:
+        try:
+            with conn.transaction(), conn.cursor() as cur:
+                inserted += _insert_release(cur, record)
+        except Exception as error:
+            if not aislar:
+                raise
+            logger.error("release falló | herramienta=%s tag=%s", record.tool_slug, record.raw_version, exc_info=True)
+            quarantine(
+                conn, f"{record.tool_slug}:{record.raw_version}", "upsert_release",
+                f"{type(error).__name__}: {error}\n{traceback.format_exc()}",
             )
-            row = cur.fetchone()
-            if row is None:
-                continue
-
-            inserted += 1
-            release_id = row[0]
-            # En lote: un release de Airflow trae ~40 cambios y, uno por uno,
-            # cada uno era un viaje de ida y vuelta a Neon.
-            cur.executemany(
-                "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
-                "ON CONFLICT (release_id, kind, text) DO NOTHING",
-                [(release_id, change.kind, change.text) for change in record.changes],
-            )
-
     return inserted
+
+
+def _insert_release(cur: psycopg.Cursor, record: ReleaseRecord) -> int:
+    cur.execute(
+        "INSERT INTO fct_release "
+        "(tool_slug, version, raw_version, published_at, source_url, has_breaking, body) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s) "
+        "ON CONFLICT (tool_slug, version) DO NOTHING "
+        "RETURNING id",
+        (
+            record.tool_slug,
+            record.version,
+            record.raw_version,
+            record.published_at,
+            record.source_url,
+            record.has_breaking,
+            record.body,
+        ),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return 0
+    # En lote: un release de Airflow trae ~40 cambios y, uno por uno,
+    # cada uno era un viaje de ida y vuelta a Neon.
+    cur.executemany(
+        "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
+        "ON CONFLICT (release_id, kind, text) DO NOTHING",
+        [(row[0], change.kind, change.text) for change in record.changes],
+    )
+    return 1
+
 
 def replace_releases(conn: psycopg.Connection, tool_slug: str, records: list[ReleaseRecord]) -> tuple[int, int]:
     """Borra los releases de una herramienta y guarda `records` en su lugar.
 
     Para corregir filas que `upsert_releases` nunca reescribe (DO NOTHING),
     p. ej. las guardadas con una normalización de versión vieja. Atómico:
-    si algo falla no queda la herramienta sin releases. Devuelve (antes, después).
+    si algo falla no queda la herramienta sin releases ni con una parte, por
+    eso no aísla por release. Devuelve (antes, después).
     """
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM fct_release WHERE tool_slug = %s", (tool_slug,))
         before = cur.rowcount
-        return before, upsert_releases(conn, records)
+        return before, upsert_releases(conn, records, aislar=False)
 
 
 def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[str, int, str]]:
@@ -335,6 +358,14 @@ def sync_feed_sources(conn: psycopg.Connection, catalog: Catalog) -> list[tuple[
     return refs
 
 
+# Un texto corto no identifica una pieza: todo artículo sin descripción tiene
+# el mismo hash, y plantillas como "Polars 1.12.0 is out. Read the release
+# notes on GitHub." superan 0.85 de similitud entre versiones distintas
+# (decisión 13: dos coberturas distintas no son duplicados). Por debajo del
+# piso solo deduplica la URL (UNIQUE url_normalized).
+MIN_DEDUP_CONTENT_CHARS = 80
+
+
 def find_duplicate_article(
     conn: psycopg.Connection,
     content_hash: str,
@@ -346,8 +377,11 @@ def find_duplicate_article(
     El fallback compara `summary_text` (no la URL): el caso real de republicación
     es el mismo artículo con URLs de dominios distintos, así que el contenido es
     la señal que importa. `articles_content_trgm_idx` (migración 002) indexa esa
-    columna para esta consulta.
+    columna para esta consulta. Un texto de menos de MIN_DEDUP_CONTENT_CHARS
+    nunca es duplicado.
     """
+    if len(" ".join(summary_text.split())) < MIN_DEDUP_CONTENT_CHARS:
+        return None
     with conn.cursor() as cur:
         cur.execute("SELECT id FROM articles WHERE content_hash = %s LIMIT 1", (content_hash,))
         row = cur.fetchone()
@@ -463,21 +497,20 @@ def anchor_rejection_stats(conn: psycopg.Connection, now: datetime) -> tuple[int
         return rejected, accepted
 
 
-# El volumen real es de ~1-2 artículos nuevos por día entre las 10 herramientas;
-# dos semanas sin que entre un release ni un artículo no es una semana tranquila,
-# es un pipeline que corre en verde y no trae nada (fuente cambiada, feed caído
-# sin error, repo que dejó de publicar). Un fallo así no lo ve el orquestador.
-DATA_STALE_AFTER_DAYS = 14
+# Frescura por tabla: un feed que cambia de formato y devuelve 0 entradas no
+# alerta mientras entren releases, ni al revés. Umbrales:
+# - artículos: ~1-2 nuevos por día entre las 10 herramientas; una semana sin
+#   ninguno no es una semana tranquila.
+# - releases: 10 herramientas publican cada pocas semanas; dos sin ninguno es
+#   un pipeline que corre en verde y no trae nada.
+# Calibrar si el volumen cambia.
+DATA_STALE_AFTER_DAYS = {"articles": 7, "fct_release": 14}
 
 
-def newest_ingest_at(conn: psycopg.Connection) -> datetime | None:
-    """Cuándo entró el último release o artículo. None si la base está vacía."""
+def newest_ingest_at(conn: psycopg.Connection, table: str) -> datetime | None:
+    """Cuándo entró la última fila de `table`. None si está vacía."""
     with conn.cursor() as cur:
-        cur.execute(
-            "SELECT max(t) FROM ("
-            "SELECT max(ingested_at) AS t FROM articles "
-            "UNION ALL SELECT max(ingested_at) FROM fct_release) x"
-        )
+        cur.execute(sql.SQL("SELECT max(ingested_at) FROM {}").format(sql.Identifier(table)))
         return cur.fetchone()[0]
 
 
@@ -645,8 +678,12 @@ def sync_glosario(conn: psycopg.Connection, glosario: Glosario) -> None:
             )
 
             cur.execute("DELETE FROM glossary_source WHERE term_slug = %s", (term.slug,))
+            # Una URL repetida en el YAML conserva la primera: UNIQUE (term_slug, url).
             for fuente in term.fuentes:
                 cur.execute(
-                    "INSERT INTO glossary_source (term_slug, url, por_que) VALUES (%s, %s, %s)",
+                    "INSERT INTO glossary_source (term_slug, url, por_que) VALUES (%s, %s, %s) "
+                    "ON CONFLICT (term_slug, url) DO NOTHING",
                     (term.slug, fuente.url, fuente.por_que),
                 )
+                if cur.rowcount == 0:
+                    logger.warning("URL repetida en el glosario, se ignora | term=%s url=%s", term.slug, fuente.url)
