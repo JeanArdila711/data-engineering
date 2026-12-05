@@ -95,8 +95,9 @@ jobs:
       # Dead-man switch: healthchecks.io avisa si el ping no llega (el cron dejó
       # de dispararse) o si llega a /fail (la corrida falló o se canceló). Va
       # último y con always() para reportar el estado final del job. El check se
-      # configura como cron "0 6 * * *" UTC con ~9 h de gracia: el scheduler de
-      # GitHub lo dispara entre las 11 y las 14 UTC y el job tope dura 40 min.
+      # configura como cron "0 6 * * *" UTC con 14 h de gracia: el scheduler de
+      # GitHub lo dispara hasta 12,5 h tarde (medido en 60 runs a dic-2026) y el
+      # job tope dura 40 min.
       - name: Avisar a healthchecks.io
         if: always()
         env:
