@@ -1,3 +1,4 @@
+import dataclasses
 import psycopg
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -693,3 +694,16 @@ def test_replace_releases_leaves_nothing_on_outer_rollback(db_conn):
     with db_conn.cursor() as cur:
         cur.execute("SELECT version, raw_version FROM fct_release")
         assert cur.fetchall() == [("1.12.0", "v1.12.0b1")]
+
+
+def test_upsert_releases_stores_every_change_of_a_release(db_conn):
+    record = dataclasses.replace(
+        _record(has_breaking=True),
+        changes=[ExtractedChange(kind="breaking", text=f"cambio {i}") for i in range(3)],
+    )
+
+    upsert_releases(db_conn, [record])
+
+    with db_conn.cursor() as cur:
+        cur.execute("SELECT text FROM release_changes ORDER BY text")
+        assert [r[0] for r in cur.fetchall()] == ["cambio 0", "cambio 1", "cambio 2"]

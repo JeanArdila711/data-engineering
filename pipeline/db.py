@@ -296,12 +296,13 @@ def upsert_releases(conn: psycopg.Connection, records: list[ReleaseRecord]) -> i
 
             inserted += 1
             release_id = row[0]
-            for change in record.changes:
-                cur.execute(
-                    "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
-                    "ON CONFLICT (release_id, kind, text) DO NOTHING",
-                    (release_id, change.kind, change.text),
-                )
+            # En lote: un release de Airflow trae ~40 cambios y, uno por uno,
+            # cada uno era un viaje de ida y vuelta a Neon.
+            cur.executemany(
+                "INSERT INTO release_changes (release_id, kind, text) VALUES (%s, %s, %s) "
+                "ON CONFLICT (release_id, kind, text) DO NOTHING",
+                [(release_id, change.kind, change.text) for change in record.changes],
+            )
 
     return inserted
 
