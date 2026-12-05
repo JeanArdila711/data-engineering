@@ -88,11 +88,24 @@ Devolvé JSON: {{"texto": "..."}}"""
 # si eso pasa, cortar las llamadas al LLM por el resto de la corrida.
 _RETRY = types.HttpRetryOptions(attempts=6, initial_delay=5, max_delay=60, exp_base=2)
 
+# Sin timeout, un request colgado tras el último 503 esperó hasta que el job
+# murió por timeout-minutes (run 44116368498). Verificado en google-genai 2.19.0:
+# HttpOptions.timeout va en milisegundos (_api_client.get_timeout_in_seconds lo
+# divide por 1000) y es por fase de httpx (connect/read/write; sin streaming,
+# en la práctica el tiempo hasta la respuesta) y por intento: viaja en cada request que _request_once
+# manda y tenacity reintenta; httpx.TimeoutException cuenta como transitorio.
+# 60 s cubre de sobra un resumen JSON de 2-3 líneas; el httpx.TimeoutException
+# final cae en el try/except por ítem del caller (cuarentena).
+# ponytail: peor caso por llamada ~6×60 s + ~135 s de backoff ≈ 8 min; si Gemini
+# cuelga todos los requests, pocos ítems agotan el job. Tope por corrida si pasa.
+_TIMEOUT_MS = 60_000
+
 
 class GeminiClient:
     def __init__(self, api_key: str, summary_model: str, judge_model: str):
         self._client = genai.Client(
-            api_key=api_key, http_options=types.HttpOptions(retry_options=_RETRY)
+            api_key=api_key,
+            http_options=types.HttpOptions(retry_options=_RETRY, timeout=_TIMEOUT_MS),
         )
         self._summary_model = summary_model
         self._judge_model = judge_model
