@@ -98,7 +98,7 @@ def test_sync_glosario_con_lista_vacia_no_revienta(db_conn):
         assert cur.fetchone()[0] == 0
 
 
-def test_sync_glosario_tolera_una_url_repetida_en_las_fuentes(db_conn):
+def test_sync_glosario_tolera_una_url_repetida_en_las_fuentes(db_conn, caplog):
     # glossary_source tiene UNIQUE (term_slug, url): sin deduplicar, el INSERT
     # revienta a mitad del glosario.
     sync_roadmap(db_conn, _roadmap_con_niveles({0: "Base"}))
@@ -106,7 +106,9 @@ def test_sync_glosario_tolera_una_url_repetida_en_las_fuentes(db_conn):
         GlossarySource(url="https://x.dev", por_que="oficial"),
         GlossarySource(url="https://x.dev", por_que="repetida"),
     ])
-    sync_glosario(db_conn, Glosario(terminos=[termino]))
+    with caplog.at_level("WARNING", logger="de_radar.db"):
+        sync_glosario(db_conn, Glosario(terminos=[termino]))
+    assert "URL repetida en el glosario" in caplog.text
     with db_conn.cursor() as cur:
         cur.execute("SELECT url, por_que FROM glossary_source")
         assert cur.fetchall() == [("https://x.dev", "oficial")]

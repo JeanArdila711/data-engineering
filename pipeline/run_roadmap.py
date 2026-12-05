@@ -4,9 +4,8 @@ párrafos de cada ruta.
 Lee dos archivos del repo (roadmap.yaml, glosario.yaml) y escribe a la base.
 Si cualquiera de los dos no valida, la corrida falla sin escribir nada; si la
 escritura falla a mitad, la transacción deja la ruta y el glosario como
-estaban. Los
-párrafos (Fase 4 de Rumbo) son lo único que toca la red: su fallo se loguea
-y la corrida sigue en verde — la ruta y el glosario quedan sincronizados
+estaban. Los párrafos (Fase 4 de Rumbo) son lo único que toca la red: su
+fallo se loguea y la corrida sigue en verde — la ruta y el glosario quedan sincronizados
 igual, y mañana se reintenta.
 """
 

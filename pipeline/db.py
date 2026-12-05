@@ -685,3 +685,5 @@ def sync_glosario(conn: psycopg.Connection, glosario: Glosario) -> None:
                     "ON CONFLICT (term_slug, url) DO NOTHING",
                     (term.slug, fuente.url, fuente.por_que),
                 )
+                if cur.rowcount == 0:
+                    logger.warning("URL repetida en el glosario, se ignora | term=%s url=%s", term.slug, fuente.url)

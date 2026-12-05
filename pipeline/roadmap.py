@@ -260,10 +260,9 @@ def _validar(roadmap: Roadmap, catalog: Catalog) -> None:
     if duplicados:
         raise RoadmapError(f"slug duplicado en el grafo: {', '.join(duplicados)}")
 
-    # sync_roadmap inserta las listas de un nodo en un bucle con autocommit=True:
-    # un duplicado adentro de un nodo viola el UNIQUE a mitad de camino y deja
-    # estado parcial escrito. Se rechaza acá para que la validación siga
-    # significando "no se escribe nada".
+    # Un duplicado adentro de un nodo viola un UNIQUE en sync_roadmap y tumba la
+    # transacción entera; se rechaza acá para que el error diga qué nodo y qué
+    # slug, no una IntegrityError.
     for node in roadmap.nodes:
         prereqs_dup = sorted(s for s, c in Counter(node.prerequisitos).items() if c > 1)
         if prereqs_dup:
