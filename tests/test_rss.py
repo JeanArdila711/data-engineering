@@ -1,6 +1,9 @@
 from datetime import timezone
 from pathlib import Path
 
+import pytest
+
+from pipeline.fetch import PermanentError
 from pipeline.sources.rss import ArticleRecord, parse_articles
 
 FIXTURE = Path("tests/fixtures/rss_duckdb.xml")
@@ -37,3 +40,49 @@ def test_parse_articles_keeps_raw_summary_text():
       </item>
     </channel></rss>"""
     assert parse_articles(payload)[0].summary_text == "texto original exacto"
+
+
+def test_parse_articles_logs_discarded_entries(caplog):
+    payload = """<?xml version="1.0"?>
+    <rss version="2.0"><channel>
+      <item><title>Sin fecha</title><link>https://x.com/a</link></item>
+      <item><title>Sin link</title><pubDate>Mon, 01 Jan 2026 00:00:00 GMT</pubDate></item>
+    </channel></rss>"""
+    with caplog.at_level("WARNING", logger="de_radar.rss"):
+        assert parse_articles(payload) == []
+    assert "falta de fecha" in caplog.text and "Sin fecha" in caplog.text
+    assert "falta de link" in caplog.text and "Sin link" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "<html><body><p>Página movida</p></body></html>",  # bien formado: no marca bozo
+        "<!DOCTYPE html><html><body><p>a<br>b</p></body></html>",  # bozo
+    ],
+)
+def test_parse_articles_raises_on_unreadable_feed_without_entries(payload):
+    # Feed mudado que responde 200 con HTML: debe contar como falla de la
+    # fuente (run_articles llama a record_source_failure), no como éxito vacío.
+    with pytest.raises(PermanentError, match="feed ilegible"):
+        parse_articles(payload)
+
+
+def test_parse_articles_accepts_valid_empty_feed():
+    payload = '<?xml version="1.0"?><rss version="2.0"><channel><title>t</title></channel></rss>'
+    assert parse_articles(payload) == []
+
+
+def test_parse_articles_keeps_entries_of_malformed_feed(caplog):
+    payload = """<?xml version="1.0"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Post</title>
+        <link>https://x.com/a</link>
+        <pubDate>Mon, 01 Jan 2026 00:00:00 GMT</pubDate>
+      </item>
+    </channel>"""  # sin </rss>: bozo, pero la entrada es legible
+    with caplog.at_level("WARNING", logger="de_radar.rss"):
+        records = parse_articles(payload)
+    assert [r.url for r in records] == ["https://x.com/a"]
+    assert "feed mal formado" in caplog.text
