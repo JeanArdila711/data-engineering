@@ -91,3 +91,18 @@ jobs:
               body: `La corrida diaria falló.\n\nRun: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               labels: ['pipeline-failure']
             })
+
+      # Dead-man switch: healthchecks.io avisa si el ping no llega (el cron dejó
+      # de dispararse) o si llega a /fail (la corrida falló o se canceló). Va
+      # último y con always() para reportar el estado final del job. El check se
+      # configura como cron "0 6 * * *" UTC con ~9 h de gracia: el scheduler de
+      # GitHub lo dispara entre las 11 y las 14 UTC y el job tope dura 40 min.
+      - name: Avisar a healthchecks.io
+        if: always()
+        env:
+          HC_URL: ${{ secrets.HEALTHCHECK_URL }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          if [ -z "$HC_URL" ]; then echo "::warning::HEALTHCHECK_URL sin configurar"; exit 0; fi
+          if [ "$JOB_STATUS" = "success" ]; then url="$HC_URL"; else url="$HC_URL/fail"; fi
+          curl -fsS -m 10 --retry 5 -o /dev/null "$url" || echo "::warning::el ping a healthchecks.io falló"
